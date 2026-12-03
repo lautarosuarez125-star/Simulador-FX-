@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Simulador FX &amp; Reservas</string>
+    <string name="terminal_subtitle">TERMINAL DE SIMULACIÓN MACRO</string>
+    <string name="action_configure_dice">Configurar dados</string>
+    <string name="action_reset_session">Reiniciar sesión</string>
+    <string name="kpi_reserves_title">Reservas Int.</string>
+    <string name="kpi_reserves_unit">USD M</string>
+    <string name="kpi_exchange_title">Tipo de Cambio</string>
+    <string name="kpi_exchange_unit">$/USD</string>
+    <string name="kpi_initial_prefix">Base:</string>
+    <string name="chart_title">Evolución en Tiempo Real</string>
+    <string name="chart_mode_both">Ambas (%)</string>
+    <string name="chart_mode_reserves">Reservas</string>
+    <string name="chart_mode_exchange">Cambio</string>
+    <string name="chart_live_badge">EN VIVO</string>
+    <string name="chart_empty_hint">Sin variaciones aún. Lanza los dados para iniciar la serie temporal.</string>
+    <string name="die_reserves_label">Dado 1 · Reservas</string>
+    <string name="die_exchange_label">Dado 2 · Tipo de Cambio</string>
+    <string name="action_roll_dice">Lanzar Dados</string>
+    <string name="action_rolling">Lanzando…</string>
+    <string name="action_auto_start">Auto</string>
+    <string name="action_auto_pause">Pausar</string>
+    <string name="history_title">Historial de Tiradas</string>
+    <string name="history_empty_title">Sin tiradas registradas</string>
+    <string name="history_empty_subtitle">Presiona Lanzar Dados o activa el modo automático para ver la evolución en tiempo real.</string>
+    <string name="config_title">Configuración de Dados y Base</string>
+    <string name="config_presets_label">Escenarios rápidos</string>
+    <string name="config_impact_mode_label">Modo de aplicación del dado</string>
+    <string name="config_impact_direct">Directo (±u)</string>
+    <string name="config_impact_percentage">Porcentual (±%)</string>
+    <string name="config_initial_values_label">Valores iniciales</string>
+    <string name="config_save_apply">Guardar</string>
+    <string name="config_save_reset">Guardar y reiniciar</string>
+    <string name="floor_alert_reserves">Piso mínimo</string>
+</resources>

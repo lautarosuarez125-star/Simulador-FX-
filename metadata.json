@@ -1,0 +1,6 @@
+{
+  "name": "Simulador FX & Reservas",
+  "description": "Simulador financiero en tiempo real de reservas internacionales y tipo de cambio determinados por dos dados configurables con números decimales positivos y negativos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
