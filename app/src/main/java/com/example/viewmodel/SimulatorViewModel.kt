@@ -7,6 +7,8 @@ import com.example.data.PreferencesRepository
 import com.example.model.ActiveCurrencySwap
 import com.example.model.AmericasCurrencyCatalog
 import com.example.model.AmericasRegionFilter
+import com.example.model.AnalyticsChartPoint
+import com.example.model.AnalyticsMath
 import com.example.model.AutoSpeed
 import com.example.model.CepoLevel
 import com.example.model.ChartPoint
@@ -18,15 +20,31 @@ import com.example.model.DebtInstrument
 import com.example.model.DebtInstrumentType
 import com.example.model.DebtQuote
 import com.example.model.DiceConfig
+import com.example.model.DiceModuleId
+import com.example.model.DiceModulesConfig
+import com.example.model.DiceModulesEngine
+import com.example.model.DiceModulesMemoryState
 import com.example.model.ImpactMode
 import com.example.model.InterestRateMode
+import com.example.model.MinisterPolicyEngine
+import com.example.model.MinisterProfile
+import com.example.model.MinisterSessionState
+import com.example.model.MinisterTermLength
 import com.example.model.MonetaryPolicyMath
+import com.example.model.MonteCarloEngine
+import com.example.model.PolicyLever
+import com.example.model.MonteCarloFocusSeries
+import com.example.model.MonteCarloHorizon
+import com.example.model.MonteCarloSimCount
+import com.example.model.MonteCarloUiState
 import com.example.model.RollRecord
 import com.example.model.SessionStats
 import com.example.model.SimulatorUiState
 import com.example.model.SwapChartPoint
 import com.example.model.SwapCountryUsage
 import com.example.util.NumberFormatters
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +53,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -43,7 +62,8 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 class SimulatorViewModel(
-    private val repository: PreferencesRepository
+    private val repository: PreferencesRepository,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SimulatorUiState())
@@ -52,6 +72,7 @@ class SimulatorViewModel(
     private var autoRollJob: Job? = null
     private var singleRollJob: Job? = null
     private var initialLoadJob: Job? = null
+    private var monteCarloJob: Job? = null
 
     private var nextDebtId: Int = 1
     private var nextCurrencySwapId: Int = 1
@@ -215,6 +236,29 @@ class SimulatorViewModel(
                 exchangeRate = state.currentExchangeRate,
                 parallelExchangeRate = state.currentParallelExchangeRate
             )).takeLast(80)
+            val updatedAnalyticsChart = appendAnalyticsPoint(
+                previousList = state.analyticsChartPoints,
+                step = stepRef,
+                fxOpen = state.currentExchangeRate,
+                fxIntraday = state.currentExchangeRate,
+                fxClose = state.currentExchangeRate,
+                parallelFx = state.currentParallelExchangeRate,
+                gapPct = state.currentExchangeGapPct,
+                liquidTotalUsd = newReserves,
+                swapsUsd = activeSwapBalance,
+                transitoryUsd = state.diceModulesMemory.transitoryReservesUsd,
+                goldSdrUsd = if (state.config.diceModules.goldSdrEnabled) state.diceModulesMemory.goldSdrHoldingsUsd else 0.0,
+                totalDebtUsd = state.totalDebt,
+                interestRatePct = state.currentInterestRatePct,
+                initialExchangeRate = state.config.initialExchangeRate,
+                remExpectedFxDie = state.diceModulesMemory.remExpectedFxDie,
+                actualFxDie = 0.0,
+                passThroughPct = state.diceModulesMemory.lastPassThroughPct,
+                rofexAnchorFx = state.diceModulesMemory.activeFuturesAnchorFx,
+                carryUnwindTriggered = false,
+                carryAccumulatedGain = state.diceModulesMemory.carryAccumulatedGain,
+                eventBadge = "SWAP ${partner.isoCode}"
+            )
             val updatedSwapChart = (state.swapChartPoints + SwapChartPoint(
                 step = stepRef,
                 activatedUsd = principalUsd,
@@ -272,6 +316,7 @@ class SimulatorViewModel(
                 lastSwapCountryLabel = "${partner.countryName} (${partner.isoCode})",
                 lastCurrencySwapNote = note,
                 chartPoints = updatedMainChart,
+                analyticsChartPoints = updatedAnalyticsChart,
                 rollHistory = (listOf(record) + state.rollHistory).take(100),
                 stats = state.stats.copy(
                     minReserves = min(state.stats.minReserves, newReserves),
@@ -291,7 +336,8 @@ class SimulatorViewModel(
                 totalActiveDebt = state.totalDebt,
                 currentReserves = state.currentReserves,
                 interestRatePct = state.currentInterestRatePct,
-                embiBps = state.currentEmbiBps
+                embiBps = state.currentEmbiBps,
+                progressiveReliefFactor = MinisterPolicyEngine.quoteReliefFactor(state.config.activeMinister)
             )
             val instrument = DebtInstrument(
                 id = nextDebtId++,
@@ -311,7 +357,8 @@ class SimulatorViewModel(
                 debts = updatedDebts,
                 reserves = newReserves,
                 ratePct = state.currentInterestRatePct,
-                embiBps = state.currentEmbiBps
+                embiBps = state.currentEmbiBps,
+                minister = state.config.activeMinister
             )
             val debtRatio = newTotalDebt / newReserves.coerceAtLeast(1.0)
             val stepRef = state.stats.totalRolls
@@ -329,6 +376,29 @@ class SimulatorViewModel(
                 exchangeRate = state.currentExchangeRate,
                 parallelExchangeRate = state.currentParallelExchangeRate
             )).takeLast(80)
+            val updatedAnalyticsChart = appendAnalyticsPoint(
+                previousList = state.analyticsChartPoints,
+                step = stepRef,
+                fxOpen = state.currentExchangeRate,
+                fxIntraday = state.currentExchangeRate,
+                fxClose = state.currentExchangeRate,
+                parallelFx = state.currentParallelExchangeRate,
+                gapPct = state.currentExchangeGapPct,
+                liquidTotalUsd = newReserves,
+                swapsUsd = state.activeSwapReservesUsd,
+                transitoryUsd = state.diceModulesMemory.transitoryReservesUsd,
+                goldSdrUsd = if (state.config.diceModules.goldSdrEnabled) state.diceModulesMemory.goldSdrHoldingsUsd else 0.0,
+                totalDebtUsd = newTotalDebt,
+                interestRatePct = state.currentInterestRatePct,
+                initialExchangeRate = state.config.initialExchangeRate,
+                remExpectedFxDie = state.diceModulesMemory.remExpectedFxDie,
+                actualFxDie = 0.0,
+                passThroughPct = state.diceModulesMemory.lastPassThroughPct,
+                rofexAnchorFx = state.diceModulesMemory.activeFuturesAnchorFx,
+                carryUnwindTriggered = false,
+                carryAccumulatedGain = state.diceModulesMemory.carryAccumulatedGain,
+                eventBadge = "DEUDA ${type.label.uppercase()}"
+            )
 
             val record = RollRecord(
                 id = nextRecordId++,
@@ -374,6 +444,7 @@ class SimulatorViewModel(
                 currentBondQuote = nextBondQuote,
                 debtChartPoints = updatedDebtChart,
                 chartPoints = updatedMainChart,
+                analyticsChartPoints = updatedAnalyticsChart,
                 lastDebtEventNote = "Emitido ${type.label} #${instrument.id}: +${NumberFormatters.formatCurrency(quote.principal)} USD M · cuota ${NumberFormatters.formatCurrency(quote.installmentPerRoll)}/t (${quote.termRolls}t · recargo ${NumberFormatters.formatRatePercent(surchargeTotalPct)})",
                 rollHistory = (listOf(record) + state.rollHistory).take(100),
                 stats = state.stats.copy(
@@ -423,6 +494,29 @@ class SimulatorViewModel(
                 exchangeRate = newExchange,
                 parallelExchangeRate = newParallel
             )).takeLast(80)
+            val updatedAnalyticsChart = appendAnalyticsPoint(
+                previousList = state.analyticsChartPoints,
+                step = stepRef,
+                fxOpen = state.currentExchangeRate,
+                fxIntraday = newExchange,
+                fxClose = newExchange,
+                parallelFx = newParallel,
+                gapPct = newGapPct,
+                liquidTotalUsd = newReserves,
+                swapsUsd = state.activeSwapReservesUsd,
+                transitoryUsd = state.diceModulesMemory.transitoryReservesUsd,
+                goldSdrUsd = if (state.config.diceModules.goldSdrEnabled) state.diceModulesMemory.goldSdrHoldingsUsd else 0.0,
+                totalDebtUsd = state.totalDebt,
+                interestRatePct = state.currentInterestRatePct,
+                initialExchangeRate = state.config.initialExchangeRate,
+                remExpectedFxDie = state.diceModulesMemory.remExpectedFxDie,
+                actualFxDie = 0.0,
+                passThroughPct = state.diceModulesMemory.lastPassThroughPct,
+                rofexAnchorFx = state.diceModulesMemory.activeFuturesAnchorFx,
+                carryUnwindTriggered = false,
+                carryAccumulatedGain = state.diceModulesMemory.carryAccumulatedGain,
+                eventBadge = tag.uppercase()
+            )
 
             val (nextBillQuote, nextBondQuote) = refreshDebtQuotes(
                 debts = state.activeDebts,
@@ -475,6 +569,7 @@ class SimulatorViewModel(
                 currentBillQuote = nextBillQuote,
                 currentBondQuote = nextBondQuote,
                 chartPoints = updatedMainChart,
+                analyticsChartPoints = updatedAnalyticsChart,
                 rollHistory = (listOf(record) + state.rollHistory).take(100),
                 stats = state.stats.copy(
                     minReserves = min(state.stats.minReserves, newReserves),
@@ -489,6 +584,7 @@ class SimulatorViewModel(
     }
 
     fun toggleAutoCentralBank() {
+        if (_uiState.value.ministerSession.isLeverLocked(PolicyLever.AUTO_CB_INTERVENTION)) return
         val nextEnabled = !_uiState.value.config.autoCentralBankIntervention
         _uiState.update {
             it.copy(config = it.config.copy(autoCentralBankIntervention = nextEnabled))
@@ -499,6 +595,7 @@ class SimulatorViewModel(
     }
 
     fun toggleAutoCentralBankDebt() {
+        if (_uiState.value.ministerSession.isLeverLocked(PolicyLever.AUTO_CB_DEBT)) return
         val nextEnabled = !_uiState.value.config.autoCentralBankDebt
         _uiState.update {
             it.copy(config = it.config.copy(autoCentralBankDebt = nextEnabled))
@@ -529,6 +626,7 @@ class SimulatorViewModel(
     }
 
     fun setInterestRateMode(mode: InterestRateMode) {
+        if (_uiState.value.ministerSession.isLeverLocked(PolicyLever.INTEREST_RATE_MODE)) return
         _uiState.update { state ->
             val nextRate = if (mode == InterestRateMode.MANUAL) {
                 MonetaryPolicyMath.clampInterestRate(state.config.interestRatePct)
@@ -539,7 +637,8 @@ class SimulatorViewModel(
                 debts = state.activeDebts,
                 reserves = state.currentReserves,
                 ratePct = nextRate,
-                embiBps = state.currentEmbiBps
+                embiBps = state.currentEmbiBps,
+                minister = state.config.activeMinister
             )
             state.copy(
                 config = state.config.copy(interestRateMode = mode),
@@ -554,13 +653,20 @@ class SimulatorViewModel(
     }
 
     fun setManualInterestRate(ratePct: Double) {
+        val session = _uiState.value.ministerSession
+        if (session.isLeverLocked(PolicyLever.INTEREST_RATE_MODE) ||
+            session.isLeverLocked(PolicyLever.INTEREST_RATE_VALUE)
+        ) {
+            return
+        }
         val clamped = MonetaryPolicyMath.clampInterestRate(ratePct)
         _uiState.update { state ->
             val (billQ, bondQ) = refreshDebtQuotes(
                 debts = state.activeDebts,
                 reserves = state.currentReserves,
                 ratePct = clamped,
-                embiBps = state.currentEmbiBps
+                embiBps = state.currentEmbiBps,
+                minister = state.config.activeMinister
             )
             state.copy(
                 config = state.config.copy(
@@ -579,6 +685,7 @@ class SimulatorViewModel(
     }
 
     fun setCepoLevel(level: CepoLevel) {
+        if (_uiState.value.ministerSession.isLeverLocked(PolicyLever.CEPO)) return
         _uiState.update {
             it.copy(config = it.config.copy(cepoLevel = level))
         }
@@ -588,6 +695,7 @@ class SimulatorViewModel(
     }
 
     fun toggleExchangeBandEnabled() {
+        if (_uiState.value.ministerSession.isLeverLocked(PolicyLever.EXCHANGE_BAND_TOGGLE)) return
         val nextEnabled = !_uiState.value.config.exchangeBandEnabled
         _uiState.update {
             it.copy(config = it.config.copy(exchangeBandEnabled = nextEnabled))
@@ -598,11 +706,440 @@ class SimulatorViewModel(
     }
 
     fun setCrawlingPegMode(mode: CrawlingPegMode) {
+        if (_uiState.value.ministerSession.isLeverLocked(PolicyLever.CRAWLING_PEG)) return
         _uiState.update {
             it.copy(config = it.config.copy(crawlingPegMode = mode))
         }
         viewModelScope.launch {
             repository.updateCrawlingPegMode(mode)
+        }
+    }
+
+    fun openMinisterManagementSheet() {
+        if (_uiState.value.isAutoRolling) {
+            stopAutoRoll()
+        }
+        _uiState.update {
+            it.copy(
+                ministerSession = it.ministerSession.copy(
+                    isManagementSheetOpen = true,
+                    isReelectionPromptOpen = false
+                )
+            )
+        }
+    }
+
+    fun closeMinisterManagementSheet() {
+        _uiState.update {
+            it.copy(
+                ministerSession = it.ministerSession.copy(isManagementSheetOpen = false)
+            )
+        }
+    }
+
+    fun dismissReelectionPrompt() {
+        _uiState.update {
+            it.copy(
+                ministerSession = it.ministerSession.copy(isReelectionPromptOpen = false)
+            )
+        }
+    }
+
+    fun appointMinister(
+        profile: MinisterProfile,
+        termRounds: Int = _uiState.value.config.ministerTermRounds
+    ) {
+        initialLoadJob?.cancel()
+        val safeTerm = termRounds.coerceIn(MinisterTermLength.SHORT.rounds, 30)
+        var configToPersist: DiceConfig? = null
+        _uiState.update { state ->
+            val updatedBase = state.config.copy(
+                activeMinister = profile,
+                ministerTermRounds = safeTerm
+            )
+            val enforced = MinisterPolicyEngine.enforceLockedConfig(
+                config = updatedBase,
+                profile = profile,
+                anchorExchangeRate = state.currentExchangeRate
+            )
+            configToPersist = enforced
+            val nextRate = if (enforced.interestRateMode == InterestRateMode.MANUAL) {
+                enforced.interestRatePct
+            } else {
+                MinisterPolicyEngine.enforceInterestRateFloor(profile, state.currentInterestRatePct)
+            }
+            val (billQ, bondQ) = refreshDebtQuotes(
+                debts = state.activeDebts,
+                reserves = state.currentReserves,
+                ratePct = nextRate,
+                embiBps = state.currentEmbiBps,
+                minister = profile
+            )
+            val nextSession = if (profile == MinisterProfile.NONE) {
+                MinisterSessionState(
+                    profile = MinisterProfile.NONE,
+                    termLengthRounds = safeTerm,
+                    rollsCompletedInTerm = 0,
+                    rollsRemainingInTerm = 0,
+                    termNumber = 0,
+                    termStartReserves = state.currentReserves,
+                    termStartExchangeRate = state.currentExchangeRate,
+                    termStartGapPct = state.currentExchangeGapPct,
+                    termStartEmbiBps = state.currentEmbiBps,
+                    isManagementSheetOpen = false,
+                    isReelectionPromptOpen = false
+                )
+            } else {
+                MinisterSessionState(
+                    profile = profile,
+                    termLengthRounds = safeTerm,
+                    rollsCompletedInTerm = 0,
+                    rollsRemainingInTerm = safeTerm,
+                    termNumber = 1,
+                    termStartReserves = state.currentReserves,
+                    termStartExchangeRate = state.currentExchangeRate,
+                    termStartGapPct = state.currentExchangeGapPct,
+                    termStartEmbiBps = state.currentEmbiBps,
+                    isManagementSheetOpen = false,
+                    isReelectionPromptOpen = false,
+                    lastRegulatoryTag = "${profile.shortName} Designado",
+                    lastRegulatoryNote = profile.lockSummary
+                )
+            }
+            state.copy(
+                config = enforced,
+                currentInterestRatePct = nextRate,
+                currentBillQuote = billQ,
+                currentBondQuote = bondQ,
+                ministerSession = nextSession,
+                monteCarlo = state.monteCarlo.copy(isStale = state.monteCarlo.result != null)
+            )
+        }
+        configToPersist?.let { persisted ->
+            viewModelScope.launch {
+                repository.saveConfig(persisted)
+            }
+        }
+    }
+
+    fun reelectActiveMinister(termRounds: Int = _uiState.value.ministerSession.termLengthRounds) {
+        initialLoadJob?.cancel()
+        val safeTerm = termRounds.coerceIn(MinisterTermLength.SHORT.rounds, 30)
+        var profileToPersist: MinisterProfile? = null
+        _uiState.update { state ->
+            val active = state.ministerSession.profile
+            if (active == MinisterProfile.NONE) return@update state
+            profileToPersist = active
+            state.copy(
+                config = state.config.copy(ministerTermRounds = safeTerm),
+                ministerSession = state.ministerSession.copy(
+                    termLengthRounds = safeTerm,
+                    rollsCompletedInTerm = 0,
+                    rollsRemainingInTerm = safeTerm,
+                    termNumber = state.ministerSession.termNumber + 1,
+                    termStartReserves = state.currentReserves,
+                    termStartExchangeRate = state.currentExchangeRate,
+                    termStartGapPct = state.currentExchangeGapPct,
+                    termStartEmbiBps = state.currentEmbiBps,
+                    isManagementSheetOpen = false,
+                    isReelectionPromptOpen = false,
+                    lastRegulatoryTag = "${active.shortName} Reelecto",
+                    lastRegulatoryNote = "Nuevo mandato de ${safeTerm}t iniciado"
+                )
+            )
+        }
+        profileToPersist?.let { profile ->
+            viewModelScope.launch {
+                repository.updateActiveMinister(profile, safeTerm)
+            }
+        }
+    }
+
+    fun releaseMinisterToFree() {
+        appointMinister(MinisterProfile.NONE)
+    }
+
+    fun toggleDiceModule(id: DiceModuleId) {
+        initialLoadJob?.cancel()
+        val currentModules = _uiState.value.config.diceModules
+        val nextModules = currentModules.withModule(id, !currentModules.isEnabled(id))
+        _uiState.update {
+            it.copy(
+                config = it.config.copy(diceModules = nextModules),
+                monteCarlo = it.monteCarlo.copy(isStale = it.monteCarlo.result != null)
+            )
+        }
+        viewModelScope.launch {
+            repository.updateDiceModules(nextModules)
+        }
+    }
+
+    fun applyDiceModulesPreset(modules: DiceModulesConfig) {
+        initialLoadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                config = it.config.copy(diceModules = modules),
+                monteCarlo = it.monteCarlo.copy(isStale = it.monteCarlo.result != null)
+            )
+        }
+        viewModelScope.launch {
+            repository.updateDiceModules(modules)
+        }
+    }
+
+    fun runMonteCarloProjection() {
+        val snapshot = _uiState.value
+        val horizon = snapshot.monteCarlo.horizon.rounds
+        val count = snapshot.monteCarlo.simCount.count
+        monteCarloJob?.cancel()
+        _uiState.update {
+            it.copy(monteCarlo = it.monteCarlo.copy(isRunning = true))
+        }
+        monteCarloJob = viewModelScope.launch {
+            val result = withContext(computeDispatcher) {
+                MonteCarloEngine.runProjection(
+                    snapshot = snapshot,
+                    horizonRounds = horizon,
+                    simCount = count
+                )
+            }
+            _uiState.update { state ->
+                state.copy(
+                    monteCarlo = state.monteCarlo.copy(
+                        isRunning = false,
+                        isStale = false,
+                        result = result
+                    )
+                )
+            }
+        }
+    }
+
+    fun setMonteCarloHorizon(horizon: MonteCarloHorizon) {
+        _uiState.update {
+            it.copy(monteCarlo = it.monteCarlo.copy(horizon = horizon))
+        }
+        runMonteCarloProjection()
+    }
+
+    fun setMonteCarloSimCount(simCount: MonteCarloSimCount) {
+        _uiState.update {
+            it.copy(monteCarlo = it.monteCarlo.copy(simCount = simCount))
+        }
+        runMonteCarloProjection()
+    }
+
+    fun setMonteCarloFocusSeries(focus: MonteCarloFocusSeries) {
+        _uiState.update {
+            it.copy(monteCarlo = it.monteCarlo.copy(focusSeries = focus))
+        }
+    }
+
+    fun useSovereignMulligan() {
+        _uiState.update { state ->
+            val memory = state.diceModulesMemory
+            if (state.isRolling || !state.config.diceModules.sovereignMulliganEnabled || !memory.canUseMulligan) {
+                return@update state
+            }
+            val oldResDie = memory.lastPreMulliganResDie ?: return@update state
+            val newRawDie = rollRandomDecimal(state.config.reservesMin, state.config.reservesMax)
+            val diffDie = roundToTwoDecimals(newRawDie - oldResDie)
+            val reservesDelta = when (state.config.impactMode) {
+                ImpactMode.DIRECT -> diffDie
+                ImpactMode.PERCENTAGE -> roundToTwoDecimals(state.currentReserves * (diffDie / 100.0))
+            }
+            val newReserves = roundToTwoDecimals((state.currentReserves + reservesDelta).coerceAtLeast(0.0))
+            val stepRef = state.stats.totalRolls
+            val record = RollRecord(
+                id = nextRecordId++,
+                step = stepRef,
+                reservesDieValue = newRawDie,
+                exchangeDieValue = 0.0,
+                liquidityFactor = state.currentLiquidityFactor,
+                liquidityCapUsd = state.currentLiquidityCapUsd,
+                appliedInterestRatePct = state.currentInterestRatePct,
+                embiBps = state.currentEmbiBps,
+                embiDelta = 0,
+                reservesDelta = reservesDelta,
+                exchangeDelta = 0.0,
+                exchangeCouplingDelta = 0.0,
+                crawlingPegDelta = 0.0,
+                eventLabel = "Mulligan D1 (-35% techo 3t)",
+                newReserves = newReserves,
+                newExchangeRate = state.currentExchangeRate,
+                newParallelExchangeRate = state.currentParallelExchangeRate,
+                exchangeGapPct = state.currentExchangeGapPct,
+                reservesHitFloor = newReserves <= 0.0,
+                exchangeHitFloor = false,
+                isSwapRoll = false,
+                moduleBadges = listOf("MULLIGAN ${NumberFormatters.formatDieFace(newRawDie)}"),
+                timestampText = NumberFormatters.currentTimestamp()
+            )
+            val baseRes = state.config.initialReserves.coerceAtLeast(0.01)
+            state.copy(
+                currentReserves = newReserves,
+                lastReservesDieValue = newRawDie,
+                lastReservesDelta = reservesDelta,
+                isCriticalReserves = newReserves < state.config.criticalReservesThreshold,
+                diceModulesMemory = memory.copy(
+                    canUseMulligan = false,
+                    mulliganPenaltyRounds = 3,
+                    lastPreMulliganResDie = null,
+                    lastTriggeredBadges = listOf("MULLIGAN")
+                ),
+                chartPoints = (state.chartPoints + ChartPoint(
+                    step = stepRef,
+                    reserves = newReserves,
+                    exchangeRate = state.currentExchangeRate,
+                    parallelExchangeRate = state.currentParallelExchangeRate
+                )).takeLast(80),
+                analyticsChartPoints = appendAnalyticsPoint(
+                    previousList = state.analyticsChartPoints,
+                    step = stepRef,
+                    fxOpen = state.currentExchangeRate,
+                    fxIntraday = state.currentExchangeRate,
+                    fxClose = state.currentExchangeRate,
+                    parallelFx = state.currentParallelExchangeRate,
+                    gapPct = state.currentExchangeGapPct,
+                    liquidTotalUsd = newReserves,
+                    swapsUsd = state.activeSwapReservesUsd,
+                    transitoryUsd = memory.transitoryReservesUsd,
+                    goldSdrUsd = if (state.config.diceModules.goldSdrEnabled) memory.goldSdrHoldingsUsd else 0.0,
+                    totalDebtUsd = state.totalDebt,
+                    interestRatePct = state.currentInterestRatePct,
+                    initialExchangeRate = state.config.initialExchangeRate,
+                    remExpectedFxDie = memory.remExpectedFxDie,
+                    actualFxDie = 0.0,
+                    passThroughPct = memory.lastPassThroughPct,
+                    rofexAnchorFx = memory.activeFuturesAnchorFx,
+                    carryUnwindTriggered = false,
+                    carryAccumulatedGain = memory.carryAccumulatedGain,
+                    eventBadge = "MULLIGAN"
+                ),
+                rollHistory = (listOf(record) + state.rollHistory).take(100),
+                stats = state.stats.copy(
+                    minReserves = min(state.stats.minReserves, newReserves),
+                    maxReserves = max(state.stats.maxReserves, newReserves),
+                    netReservesPct = ((newReserves - baseRes) / baseRes) * 100.0
+                )
+            )
+        }
+    }
+
+    fun monetizeGoldSdr() {
+        _uiState.update { state ->
+            val memory = state.diceModulesMemory
+            if (state.isRolling || !state.config.diceModules.goldSdrEnabled || memory.goldSdrHoldingsUsd < 1.0) {
+                return@update state
+            }
+            val slice = min(10.0, memory.goldSdrHoldingsUsd)
+            val conversionDiePct = Random.nextInt(75, 99)
+            val cashUsd = roundToTwoDecimals(slice * (conversionDiePct / 100.0))
+            val remainingGold = roundToTwoDecimals((memory.goldSdrHoldingsUsd - slice).coerceAtLeast(0.0))
+            val newReserves = roundToTwoDecimals(state.currentReserves + cashUsd)
+            val stepRef = state.stats.totalRolls
+            val record = RollRecord(
+                id = nextRecordId++,
+                step = stepRef,
+                reservesDieValue = 0.0,
+                exchangeDieValue = 0.0,
+                liquidityFactor = state.currentLiquidityFactor,
+                liquidityCapUsd = state.currentLiquidityCapUsd,
+                appliedInterestRatePct = state.currentInterestRatePct,
+                embiBps = state.currentEmbiBps,
+                embiDelta = 0,
+                reservesDelta = cashUsd,
+                exchangeDelta = 0.0,
+                exchangeCouplingDelta = 0.0,
+                crawlingPegDelta = 0.0,
+                eventLabel = "Monetiza Oro/DEG ($conversionDiePct%)",
+                newReserves = newReserves,
+                newExchangeRate = state.currentExchangeRate,
+                newParallelExchangeRate = state.currentParallelExchangeRate,
+                exchangeGapPct = state.currentExchangeGapPct,
+                reservesHitFloor = false,
+                exchangeHitFloor = false,
+                isSwapRoll = false,
+                moduleBadges = listOf("ORO +${NumberFormatters.formatEditableDecimal(cashUsd)}"),
+                timestampText = NumberFormatters.currentTimestamp()
+            )
+            val baseRes = state.config.initialReserves.coerceAtLeast(0.01)
+            state.copy(
+                currentReserves = newReserves,
+                lastReservesDelta = cashUsd,
+                isCriticalReserves = newReserves < state.config.criticalReservesThreshold,
+                diceModulesMemory = memory.copy(
+                    goldSdrHoldingsUsd = remainingGold,
+                    lastTriggeredBadges = listOf("MONETIZA ORO +$cashUsd")
+                ),
+                chartPoints = (state.chartPoints + ChartPoint(
+                    step = stepRef,
+                    reserves = newReserves,
+                    exchangeRate = state.currentExchangeRate,
+                    parallelExchangeRate = state.currentParallelExchangeRate
+                )).takeLast(80),
+                analyticsChartPoints = appendAnalyticsPoint(
+                    previousList = state.analyticsChartPoints,
+                    step = stepRef,
+                    fxOpen = state.currentExchangeRate,
+                    fxIntraday = state.currentExchangeRate,
+                    fxClose = state.currentExchangeRate,
+                    parallelFx = state.currentParallelExchangeRate,
+                    gapPct = state.currentExchangeGapPct,
+                    liquidTotalUsd = newReserves,
+                    swapsUsd = state.activeSwapReservesUsd,
+                    transitoryUsd = memory.transitoryReservesUsd,
+                    goldSdrUsd = remainingGold,
+                    totalDebtUsd = state.totalDebt,
+                    interestRatePct = state.currentInterestRatePct,
+                    initialExchangeRate = state.config.initialExchangeRate,
+                    remExpectedFxDie = memory.remExpectedFxDie,
+                    actualFxDie = 0.0,
+                    passThroughPct = memory.lastPassThroughPct,
+                    rofexAnchorFx = memory.activeFuturesAnchorFx,
+                    carryUnwindTriggered = false,
+                    carryAccumulatedGain = memory.carryAccumulatedGain,
+                    eventBadge = "MONETIZA ORO"
+                ),
+                rollHistory = (listOf(record) + state.rollHistory).take(100),
+                stats = state.stats.copy(
+                    minReserves = min(state.stats.minReserves, newReserves),
+                    maxReserves = max(state.stats.maxReserves, newReserves),
+                    netReservesPct = ((newReserves - baseRes) / baseRes) * 100.0
+                )
+            )
+        }
+    }
+
+    fun startNewReservesTarget() {
+        _uiState.update { state ->
+            val goal = roundToTwoDecimals(max(8.0, state.currentReserves * 0.10))
+            state.copy(
+                diceModulesMemory = state.diceModulesMemory.copy(
+                    targetGoalUsd = goal,
+                    targetRollsRemaining = 5,
+                    targetProgressUsd = 0.0,
+                    lastTargetAuditNote = "Meta fijada: +${NumberFormatters.formatCurrency(goal)} USD M en 5 tiradas"
+                )
+            )
+        }
+    }
+
+    fun lockFuturesRofexContract() {
+        _uiState.update { state ->
+            if (state.isRolling || !state.config.diceModules.futuresRofexEnabled || state.diceModulesMemory.activeFuturesRoundsLeft > 0) {
+                return@update state
+            }
+            val factor = rollRandomDecimal(0.96, 1.06)
+            val anchor = roundToTwoDecimals((state.currentExchangeRate * factor).coerceAtLeast(0.01))
+            state.copy(
+                diceModulesMemory = state.diceModulesMemory.copy(
+                    activeFuturesAnchorFx = anchor,
+                    activeFuturesRoundsLeft = 3,
+                    lastFuturesSettlementNote = "Futuro ROFEX pactado en ${NumberFormatters.formatCurrency(anchor)} (vence en 3t)",
+                    lastTriggeredBadges = listOf("ROFEX ${NumberFormatters.formatCurrency(anchor)}")
+                )
+            )
         }
     }
 
@@ -621,6 +1158,10 @@ class SimulatorViewModel(
         autoRollJob = viewModelScope.launch {
             while (true) {
                 performAnimatedRoll(isSwap = false)
+                if (_uiState.value.ministerSession.isReelectionPromptOpen) {
+                    stopAutoRoll()
+                    break
+                }
                 val interval = _uiState.value.config.autoSpeed.intervalMs
                 val remainingDelay = (interval - 180L).coerceAtLeast(120L)
                 delay(remainingDelay)
@@ -649,6 +1190,8 @@ class SimulatorViewModel(
         stopAutoRoll()
         singleRollJob?.cancel()
         singleRollJob = null
+        monteCarloJob?.cancel()
+        monteCarloJob = null
         val current = _uiState.value
         _uiState.value = buildResetState(current.config, current.chartMode)
     }
@@ -682,7 +1225,7 @@ class SimulatorViewModel(
         val pegDieMin = min(newConfig.crawlingPegDieMin, newConfig.crawlingPegDieMax).coerceIn(0.0, 10.0)
         val pegDieMax = max(newConfig.crawlingPegDieMin, newConfig.crawlingPegDieMax).coerceIn(pegDieMin, 10.0)
 
-        val sanitized = newConfig.copy(
+        val rawSanitized = newConfig.copy(
             reservesMin = resMin,
             reservesMax = resMax,
             exchangeMin = fxMin,
@@ -700,6 +1243,16 @@ class SimulatorViewModel(
             liquidityMinFactor = liqMin,
             liquidityMaxFactor = liqMax
         )
+        val currentState = _uiState.value
+        val activeMinister = currentState.config.activeMinister
+        val sanitized = MinisterPolicyEngine.enforceLockedConfig(
+            config = rawSanitized.copy(
+                activeMinister = activeMinister,
+                ministerTermRounds = currentState.config.ministerTermRounds
+            ),
+            profile = activeMinister,
+            anchorExchangeRate = if (resetAfterSave) rawSanitized.initialExchangeRate else currentState.currentExchangeRate
+        )
         viewModelScope.launch {
             repository.saveConfig(sanitized)
         }
@@ -714,14 +1267,15 @@ class SimulatorViewModel(
                 val nextRate = if (sanitized.interestRateMode == InterestRateMode.MANUAL) {
                     sanitized.interestRatePct
                 } else {
-                    it.currentInterestRatePct
+                    MinisterPolicyEngine.enforceInterestRateFloor(activeMinister, it.currentInterestRatePct)
                 }
                 val (resBias, fxBias) = computeDebtBiases(it.totalDebt, sanitized)
                 val (billQ, bondQ) = refreshDebtQuotes(
                     debts = it.activeDebts,
                     reserves = it.currentReserves,
                     ratePct = nextRate,
-                    embiBps = it.currentEmbiBps
+                    embiBps = it.currentEmbiBps,
+                    minister = activeMinister
                 )
                 it.copy(
                     config = sanitized,
@@ -732,7 +1286,8 @@ class SimulatorViewModel(
                     currentBillQuote = billQ,
                     currentBondQuote = bondQ,
                     isCriticalReserves = it.currentReserves < sanitized.criticalReservesThreshold,
-                    isConfigSheetOpen = false
+                    isConfigSheetOpen = false,
+                    monteCarlo = it.monteCarlo.copy(isStale = it.monteCarlo.result != null)
                 )
             }
         }
@@ -812,15 +1367,32 @@ class SimulatorViewModel(
             } else {
                 null
             }
+            val modulesActive = cfg.diceModules.activeCount() > 0
+            val preRollContext = if (!isSwap && modulesActive) {
+                DiceModulesEngine.preparePreRollContext(
+                    config = cfg,
+                    modules = cfg.diceModules,
+                    memory = state.diceModulesMemory,
+                    currentReserves = state.currentReserves,
+                    currentExchangeRate = state.currentExchangeRate
+                )
+            } else {
+                null
+            }
+
             val rawResDie = if (isSwap) {
                 val baseSwap = rollRandomDecimal(swapMin, swapMax)
                 val multiplier = 1.0 + ((rescueBilateralDiePct ?: 0.0) / 100.0)
                 roundToTwoDecimals((baseSwap * multiplier).coerceAtLeast(2.5))
+            } else if (preRollContext != null) {
+                rollRandomDecimal(preRollContext.effectiveResMin, preRollContext.effectiveResMax)
             } else {
                 rollRandomDecimal(cfg.reservesMin, cfg.reservesMax)
             }
             val rawFxDie = if (isSwap) {
                 0.0
+            } else if (preRollContext != null) {
+                rollRandomDecimal(preRollContext.effectiveFxMin, preRollContext.effectiveFxMax)
             } else {
                 rollRandomDecimal(cfg.exchangeMin, cfg.exchangeMax)
             }
@@ -831,7 +1403,7 @@ class SimulatorViewModel(
             } else {
                 null
             }
-            val activeRatePct = when {
+            val rawActiveRatePct = when {
                 isSwap -> state.currentInterestRatePct
                 cfg.interestRateMode == InterestRateMode.MANUAL -> MonetaryPolicyMath.clampInterestRate(cfg.interestRatePct)
                 cfg.interestRateMode == InterestRateMode.DICE -> rolledRateDie ?: state.currentInterestRatePct
@@ -846,13 +1418,62 @@ class SimulatorViewModel(
                 )
                 else -> cfg.interestRatePct
             }
+            val activeRatePct = if (isSwap) {
+                rawActiveRatePct
+            } else {
+                MinisterPolicyEngine.enforceInterestRateFloor(cfg.activeMinister, rawActiveRatePct)
+            }
 
-            // Active debt shifts common dice; Interest Rate dampens (+) or stimulates (-) FX Die
-            val resDie = if (isSwap) rawResDie else roundToTwoDecimals(rawResDie + debtResBias)
-            val biasedFxDie = if (isSwap) 0.0 else roundToTwoDecimals(rawFxDie + debtFxBias)
-            val fxDie = if (isSwap) 0.0 else applyInterestRateToFxDie(biasedFxDie, activeRatePct)
+            // Active debt + active dice modules shift dice; Interest Rate dampens (+) or stimulates (-) FX Die
+            val preBiasedResDie = if (isSwap) rawResDie else roundToTwoDecimals(rawResDie + debtResBias + (preRollContext?.resBias ?: 0.0))
+            val preBiasedFxDie = if (isSwap) 0.0 else roundToTwoDecimals(rawFxDie + debtFxBias + (preRollContext?.fxBias ?: 0.0))
 
-            // 1. Die 1 impact on Reserves + Cepo loss shield
+            val postModules = if (!isSwap && preRollContext != null) {
+                DiceModulesEngine.applyDiceModules(
+                    config = cfg,
+                    modules = cfg.diceModules,
+                    memory = state.diceModulesMemory,
+                    preRoll = preRollContext,
+                    rawResDie = preBiasedResDie,
+                    rawFxDie = preBiasedFxDie,
+                    currentReserves = state.currentReserves,
+                    currentExchangeRate = state.currentExchangeRate,
+                    activeInterestRatePct = activeRatePct,
+                    debtToReservesRatio = state.totalDebt / state.currentReserves.coerceAtLeast(1.0),
+                    negReservesStreakBeforeRoll = state.negativeReservesDieStreak
+                )
+            } else {
+                null
+            }
+
+            val resDieAfterModules = postModules?.adjustedResDie ?: preBiasedResDie
+            val biasedFxDie = postModules?.adjustedFxDie ?: preBiasedFxDie
+            val rateAdjustedFxDie = if (isSwap) 0.0 else applyInterestRateToFxDie(biasedFxDie, activeRatePct)
+            val ministerMods = if (isSwap) {
+                MinisterPolicyEngine.applyPostDiceModifiers(
+                    profile = MinisterProfile.NONE,
+                    resDie = resDieAfterModules,
+                    fxDie = rateAdjustedFxDie,
+                    currentReserves = state.currentReserves,
+                    criticalThreshold = cfg.criticalReservesThreshold,
+                    debtToReservesRatio = 0.0,
+                    maturedDebtPaidOnTimeWithoutNewIssue = false
+                )
+            } else {
+                MinisterPolicyEngine.applyPostDiceModifiers(
+                    profile = cfg.activeMinister,
+                    resDie = resDieAfterModules,
+                    fxDie = rateAdjustedFxDie,
+                    currentReserves = state.currentReserves,
+                    criticalThreshold = cfg.criticalReservesThreshold,
+                    debtToReservesRatio = state.totalDebt / state.currentReserves.coerceAtLeast(1.0),
+                    maturedDebtPaidOnTimeWithoutNewIssue = false
+                )
+            }
+            val resDie = ministerMods.adjustedResDie
+            val fxDie = ministerMods.adjustedFxDie
+
+            // 1. Die 1 impact on Reserves + Cepo loss shield + extra module reserves delta
             val unshieldedResDelta = when (cfg.impactMode) {
                 ImpactMode.DIRECT -> resDie
                 ImpactMode.PERCENTAGE -> state.currentReserves * (resDie / 100.0)
@@ -862,7 +1483,7 @@ class SimulatorViewModel(
             } else {
                 0.0
             }
-            val rawResDelta = unshieldedResDelta + cepoShieldUsd
+            val rawResDelta = unshieldedResDelta + cepoShieldUsd + (postModules?.extraReservesDelta ?: 0.0)
             val resAfterDie = (state.currentReserves + rawResDelta).coerceAtLeast(0.0)
 
             // 2. Gradual per-round debt amortization + Final Maturity Rollover / Cash Settlement
@@ -885,7 +1506,7 @@ class SimulatorViewModel(
                 val highPct = max(cfg.adhesionMinPct, cfg.adhesionMaxPct).coerceIn(lowPct, 100)
                 val rawAdhesion = if (lowPct >= highPct) lowPct else Random.nextInt(lowPct, highPct + 1)
                 val embiPenalty = MonetaryPolicyMath.adhesionEmbiPenaltyPct(state.currentEmbiBps)
-                val effectiveAdhesion = (rawAdhesion - embiPenalty).coerceIn(0, 100)
+                val effectiveAdhesion = (rawAdhesion + ministerMods.rolloverAdhesionBonusPct - embiPenalty).coerceIn(0, 100)
                 rolloverAdhesionPct = effectiveAdhesion
 
                 val refinancedPrincipal = roundToTwoDecimals(totalDueAtMaturity * (effectiveAdhesion / 100.0))
@@ -906,7 +1527,8 @@ class SimulatorViewModel(
                         embiBps = state.currentEmbiBps,
                         customPrincipal = refinancedPrincipal,
                         customBaseDue = refinancedPrincipal * 1.05,
-                        isRollover = true
+                        isRollover = true,
+                        progressiveReliefFactor = ministerMods.debtSurchargeReliefFactor
                     )
                     val rolloverInstrument = DebtInstrument(
                         id = nextDebtId++,
@@ -1014,8 +1636,9 @@ class SimulatorViewModel(
                 }
             }
 
-            var workingExchange = (state.currentExchangeRate + rawFxDieDelta + couplingDelta + crawlingPegDelta)
+            var workingExchange = (state.currentExchangeRate + rawFxDieDelta + couplingDelta + crawlingPegDelta + (postModules?.extraFxDelta ?: 0.0))
                 .coerceAtLeast(0.01)
+            val fxIntradayPeakOrTrough = workingExchange
 
             // 4. Exchange Band Defense (Floor & Ceiling), constrained by Liquidity Mini-Die
             var bandDefenseTag: String? = null
@@ -1106,7 +1729,8 @@ class SimulatorViewModel(
                         totalActiveDebt = currentDebtStock,
                         currentReserves = workingReserves,
                         interestRatePct = activeRatePct,
-                        embiBps = state.currentEmbiBps
+                        embiBps = state.currentEmbiBps,
+                        progressiveReliefFactor = ministerMods.debtSurchargeReliefFactor
                     )
                     val issuedInstrument = DebtInstrument(
                         id = nextDebtId++,
@@ -1240,15 +1864,24 @@ class SimulatorViewModel(
             val newExchange = workingExchange.coerceAtLeast(0.01)
             val actualFxDelta = newExchange - state.currentExchangeRate
 
-            // 7. Parallel Dollar & FX Gap (Brecha %) driven by Cepo & repressed shocks
+            // 7. Parallel Dollar & FX Gap (Brecha %) driven by Cepo, repressed shocks, and CCL Arbitrage Die
             val prevGap = (state.currentParallelExchangeRate - state.currentExchangeRate).coerceAtLeast(0.0)
+            val cclDelta = if (!isSwap && postModules != null && abs(postModules.cclGapDeltaPct) > 0.001) {
+                newExchange * (postModules.cclGapDeltaPct / 100.0)
+            } else {
+                0.0
+            }
             val newParallel = if (cfg.cepoLevel != CepoLevel.OFF) {
                 val extraGap = (cepoShieldUsd * cfg.cepoLevel.gapLeakRatio * 0.14) +
-                    (newExchange * cfg.cepoLevel.baseDriftPct) +
-                    (bandOvershootRepressed * 0.45)
+                    (newExchange * (cfg.cepoLevel.baseDriftPct + ministerMods.parallelExtraDriftPct)) +
+                    (bandOvershootRepressed * 0.45) +
+                    cclDelta
                 roundToTwoDecimals((newExchange + prevGap + extraGap).coerceAtLeast(newExchange))
+            } else if (cfg.diceModules.cclArbitrageEnabled && abs(cclDelta) > 0.001) {
+                val baseParallel = (newExchange + (prevGap * 0.70 * ministerMods.parallelGapCompressionFactor) + cclDelta).coerceAtLeast(newExchange)
+                roundToTwoDecimals(baseParallel)
             } else {
-                val compressedGap = if (prevGap < 0.05) 0.0 else prevGap * 0.55
+                val compressedGap = if (prevGap < 0.05) 0.0 else prevGap * 0.55 * ministerMods.parallelGapCompressionFactor
                 roundToTwoDecimals((newExchange + compressedGap).coerceAtLeast(newExchange))
             }
             val newGapPct = roundToTwoDecimals(((newParallel - newExchange) / newExchange.coerceAtLeast(0.01)) * 100.0)
@@ -1270,7 +1903,18 @@ class SimulatorViewModel(
                 !isSwap && maturedSwaps.isNotEmpty() -> -25
                 else -> 0
             } + autoSwapEmbiShift
-            val newEmbiBps = MonetaryPolicyMath.clampEmbi(baseEmbiBps + swapEmbiAdj)
+            val timelyPaidNoNewIssue = !isSwap && !debtPaymentShortfall && maturedDebts.isNotEmpty() && autoIssuedAmount <= 0.01
+            val ministerEmbiAdj = if (isSwap) {
+                0
+            } else {
+                MinisterPolicyEngine.computeEmbiShiftBps(
+                    profile = cfg.activeMinister,
+                    newReserves = newReserves,
+                    criticalThreshold = cfg.criticalReservesThreshold,
+                    maturedDebtPaidOnTimeWithoutNewIssue = timelyPaidNoNewIssue
+                )
+            }
+            val newEmbiBps = MonetaryPolicyMath.clampEmbi(baseEmbiBps + swapEmbiAdj + ministerEmbiAdj)
             val embiDelta = newEmbiBps - state.currentEmbiBps
 
             val nextStep = state.stats.totalRolls + 1
@@ -1387,11 +2031,46 @@ class SimulatorViewModel(
                 autoSwapTriggerTag = autoSwapTriggerTag,
                 swapActivatedAmount = swapActivatedThisRound,
                 swapUnwindCostUsd = swapUnwindCostTotal,
+                moduleBadges = postModules?.triggeredBadges ?: emptyList(),
+                ministerTag = if (isSwap) null else ministerMods.badgeTag,
                 timestampText = NumberFormatters.currentTimestamp()
             )
 
             val updatedPoints = (state.chartPoints + ChartPoint(nextStep, newReserves, newExchange, newParallel))
                 .takeLast(80)
+            val nextMemory = postModules?.updatedMemory ?: state.diceModulesMemory
+            val badgesForRoll = postModules?.triggeredBadges ?: emptyList()
+            val carryUnwindNow = badgesForRoll.any { it.contains("CARRY") && (it.contains("DESARME") || it.contains("SALIDA")) }
+            val primaryAnalyticsBadge = badgesForRoll.firstOrNull {
+                it.contains("CISNE") || it.contains("DESARME") || it.contains("REVERSIÓN") || it.contains("ROFEX") || it.contains("BLANQUEO")
+            } ?: combinedEventLabel ?: bandDefenseTag ?: cbTag
+            val updatedAnalyticsPoints = appendAnalyticsPoint(
+                previousList = state.analyticsChartPoints,
+                step = nextStep,
+                fxOpen = state.currentExchangeRate,
+                fxIntraday = fxIntradayPeakOrTrough,
+                fxClose = newExchange,
+                parallelFx = newParallel,
+                gapPct = newGapPct,
+                liquidTotalUsd = newReserves,
+                swapsUsd = activeSwapBalance,
+                transitoryUsd = if (cfg.diceModules.netVsGrossQualityEnabled) nextMemory.transitoryReservesUsd else 0.0,
+                goldSdrUsd = if (cfg.diceModules.goldSdrEnabled) nextMemory.goldSdrHoldingsUsd else 0.0,
+                totalDebtUsd = newTotalDebt,
+                interestRatePct = activeRatePct,
+                initialExchangeRate = cfg.initialExchangeRate,
+                remExpectedFxDie = if (cfg.diceModules.remExpectationsEnabled) {
+                    preRollContext?.remExpectedFxDie ?: state.diceModulesMemory.remExpectedFxDie
+                } else {
+                    0.0
+                },
+                actualFxDie = fxDie,
+                passThroughPct = if (cfg.diceModules.passThroughEnabled) nextMemory.lastPassThroughPct else null,
+                rofexAnchorFx = nextMemory.activeFuturesAnchorFx,
+                carryUnwindTriggered = carryUnwindNow,
+                carryAccumulatedGain = state.diceModulesMemory.carryAccumulatedGain,
+                eventBadge = primaryAnalyticsBadge
+            )
             val updatedDebtPoints = (state.debtChartPoints + DebtChartPoint(
                 step = nextStep,
                 totalDebt = newTotalDebt,
@@ -1434,8 +2113,23 @@ class SimulatorViewModel(
                 debts = updatedDebts,
                 reserves = newReserves,
                 ratePct = activeRatePct,
-                embiBps = newEmbiBps
+                embiBps = newEmbiBps,
+                minister = cfg.activeMinister
             )
+
+            val updatedMinisterSession = if (!isSwap && state.ministerSession.isActive) {
+                val nextCompleted = state.ministerSession.rollsCompletedInTerm + 1
+                val nextRemaining = (state.ministerSession.rollsRemainingInTerm - 1).coerceAtLeast(0)
+                state.ministerSession.copy(
+                    rollsCompletedInTerm = nextCompleted,
+                    rollsRemainingInTerm = nextRemaining,
+                    isReelectionPromptOpen = nextRemaining == 0,
+                    lastRegulatoryTag = ministerMods.badgeTag,
+                    lastRegulatoryNote = ministerMods.regulatoryNote
+                )
+            } else {
+                state.ministerSession
+            }
 
             val updatedSwapNote = when {
                 isSwap -> "Swap Rescate ${selectedPartner.countryName} (${selectedPartner.isoCode}): dado bilateral ${NumberFormatters.formatDieFace(rescueBilateralDiePct ?: 0.0)}% -> +${NumberFormatters.formatCurrency(rawResDelta)} USD M"
@@ -1511,8 +2205,12 @@ class SimulatorViewModel(
                 lastCurrencySwapNote = updatedSwapNote,
                 isRolling = false,
                 chartPoints = updatedPoints,
+                analyticsChartPoints = updatedAnalyticsPoints,
                 rollHistory = (listOf(record) + state.rollHistory).take(100),
-                stats = updatedStats
+                stats = updatedStats,
+                diceModulesMemory = nextMemory,
+                monteCarlo = state.monteCarlo.copy(isStale = state.monteCarlo.result != null),
+                ministerSession = updatedMinisterSession
             )
         }
     }
@@ -1609,17 +2307,20 @@ class SimulatorViewModel(
         debts: List<DebtInstrument>,
         reserves: Double,
         ratePct: Double,
-        embiBps: Int
+        embiBps: Int,
+        minister: MinisterProfile = MinisterProfile.NONE
     ): Pair<DebtQuote, DebtQuote> {
         val count = debts.size
         val total = debts.sumOf { it.remainingDue }
+        val relief = MinisterPolicyEngine.quoteReliefFactor(minister)
         val billQ = MonetaryPolicyMath.quoteDebt(
             type = DebtInstrumentType.BILL,
             activeDebtCount = count,
             totalActiveDebt = total,
             currentReserves = reserves,
             interestRatePct = ratePct,
-            embiBps = embiBps
+            embiBps = embiBps,
+            progressiveReliefFactor = relief
         )
         val bondQ = MonetaryPolicyMath.quoteDebt(
             type = DebtInstrumentType.BOND,
@@ -1627,7 +2328,8 @@ class SimulatorViewModel(
             totalActiveDebt = total,
             currentReserves = reserves,
             interestRatePct = ratePct,
-            embiBps = embiBps
+            embiBps = embiBps,
+            progressiveReliefFactor = relief
         )
         return billQ to bondQ
     }
@@ -1765,7 +2467,7 @@ class SimulatorViewModel(
             .take(5)
     }
 
-    private fun buildResetState(config: DiceConfig, chartMode: ChartSeriesMode): SimulatorUiState {
+    private fun buildResetState(rawConfig: DiceConfig, chartMode: ChartSeriesMode): SimulatorUiState {
         reservesSeries.clear()
         exchangeSeries.clear()
         reservesDeltas.clear()
@@ -1773,10 +2475,41 @@ class SimulatorViewModel(
         swapCountryUsageMap.clear()
         nextDebtId = 1
         nextCurrencySwapId = 1
-        val initialRate = MonetaryPolicyMath.clampInterestRate(config.interestRatePct)
+        val config = MinisterPolicyEngine.enforceLockedConfig(
+            config = rawConfig,
+            profile = rawConfig.activeMinister,
+            anchorExchangeRate = rawConfig.initialExchangeRate
+        )
+        val initialRate = MinisterPolicyEngine.enforceInterestRateFloor(
+            config.activeMinister,
+            MonetaryPolicyMath.clampInterestRate(config.interestRatePct)
+        )
         val initialEmbi = MonetaryPolicyMath.BASE_EMBI_BPS
-        val (billQ, bondQ) = refreshDebtQuotes(emptyList(), config.initialReserves, initialRate, initialEmbi)
+        val (billQ, bondQ) = refreshDebtQuotes(
+            debts = emptyList(),
+            reserves = config.initialReserves,
+            ratePct = initialRate,
+            embiBps = initialEmbi,
+            minister = config.activeMinister
+        )
         val selectedPartner = AmericasCurrencyCatalog.findById(config.selectedSwapCurrencyId)
+        val initialSession = if (config.activeMinister == MinisterProfile.NONE) {
+            MinisterSessionState(termLengthRounds = config.ministerTermRounds)
+        } else {
+            MinisterSessionState(
+                profile = config.activeMinister,
+                termLengthRounds = config.ministerTermRounds,
+                rollsCompletedInTerm = 0,
+                rollsRemainingInTerm = config.ministerTermRounds,
+                termNumber = 1,
+                termStartReserves = config.initialReserves,
+                termStartExchangeRate = config.initialExchangeRate,
+                termStartGapPct = 0.0,
+                termStartEmbiBps = initialEmbi,
+                lastRegulatoryTag = "${config.activeMinister.shortName} Activo",
+                lastRegulatoryNote = config.activeMinister.lockSummary
+            )
+        }
 
         return SimulatorUiState(
             config = config,
@@ -1833,6 +2566,9 @@ class SimulatorViewModel(
                     parallelExchangeRate = config.initialExchangeRate
                 )
             ),
+            analyticsChartPoints = listOf(
+                AnalyticsMath.createInitialPoint(config, DiceModulesMemoryState())
+            ),
             stats = SessionStats(
                 totalRolls = 0,
                 minReserves = config.initialReserves,
@@ -1843,14 +2579,102 @@ class SimulatorViewModel(
                 netExchangePct = 0.0,
                 avgReserves = config.initialReserves,
                 avgExchange = config.initialExchangeRate
-            )
+            ),
+            diceModulesMemory = DiceModulesMemoryState(),
+            monteCarlo = MonteCarloUiState(),
+            ministerSession = initialSession
         )
+    }
+
+    private fun appendAnalyticsPoint(
+        previousList: List<AnalyticsChartPoint>,
+        step: Int,
+        fxOpen: Double,
+        fxIntraday: Double,
+        fxClose: Double,
+        parallelFx: Double,
+        gapPct: Double,
+        liquidTotalUsd: Double,
+        swapsUsd: Double,
+        transitoryUsd: Double,
+        goldSdrUsd: Double,
+        totalDebtUsd: Double,
+        interestRatePct: Double,
+        initialExchangeRate: Double,
+        remExpectedFxDie: Double,
+        actualFxDie: Double,
+        passThroughPct: Int?,
+        rofexAnchorFx: Double?,
+        carryUnwindTriggered: Boolean,
+        carryAccumulatedGain: Double,
+        eventBadge: String?
+    ): List<AnalyticsChartPoint> {
+        val prev = previousList.lastOrNull() ?: AnalyticsChartPoint(
+            step = 0,
+            fxOpen = fxOpen,
+            fxHigh = fxOpen,
+            fxLow = fxOpen,
+            fxClose = fxOpen,
+            parallelFx = fxOpen,
+            gapPct = 0.0,
+            liquidTotalUsd = liquidTotalUsd,
+            ownNetLiquidUsd = liquidTotalUsd,
+            swapsUsd = 0.0,
+            transitoryUsd = 0.0,
+            goldSdrUsd = goldSdrUsd,
+            totalDebtUsd = 0.0,
+            interestRatePct = interestRatePct,
+            carryIndex = 100.0,
+            inflationIndex = 100.0,
+            realExchangeIndex = 100.0,
+            remExpectedFxDie = 0.0,
+            actualFxDie = 0.0
+        )
+        val (nextCarry, nextInflation, nextRealFx) = AnalyticsMath.nextMacroIndices(
+            previous = prev,
+            newExchangeRate = fxClose,
+            initialExchangeRate = initialExchangeRate,
+            interestRatePct = interestRatePct,
+            actualFxDelta = fxClose - fxOpen,
+            gapPct = gapPct,
+            passThroughPct = passThroughPct,
+            carryUnwindTriggered = carryUnwindTriggered,
+            carryAccumulatedGain = carryAccumulatedGain
+        )
+        val ownNet = (liquidTotalUsd - swapsUsd - transitoryUsd).coerceAtLeast(0.0)
+        val high = max(fxOpen, max(fxIntraday, fxClose))
+        val low = min(fxOpen, min(fxIntraday, fxClose)).coerceAtLeast(0.01)
+        val point = AnalyticsChartPoint(
+            step = step,
+            fxOpen = roundToTwoDecimals(fxOpen),
+            fxHigh = roundToTwoDecimals(high),
+            fxLow = roundToTwoDecimals(low),
+            fxClose = roundToTwoDecimals(fxClose),
+            parallelFx = roundToTwoDecimals(parallelFx),
+            gapPct = roundToTwoDecimals(gapPct),
+            rofexAnchorFx = rofexAnchorFx,
+            liquidTotalUsd = roundToTwoDecimals(liquidTotalUsd),
+            ownNetLiquidUsd = roundToTwoDecimals(ownNet),
+            swapsUsd = roundToTwoDecimals(swapsUsd),
+            transitoryUsd = roundToTwoDecimals(transitoryUsd),
+            goldSdrUsd = roundToTwoDecimals(goldSdrUsd),
+            totalDebtUsd = roundToTwoDecimals(totalDebtUsd),
+            interestRatePct = interestRatePct,
+            carryIndex = nextCarry,
+            inflationIndex = nextInflation,
+            realExchangeIndex = nextRealFx,
+            remExpectedFxDie = remExpectedFxDie,
+            actualFxDie = actualFxDie,
+            eventBadge = eventBadge
+        )
+        return (previousList + point).takeLast(120)
     }
 
     override fun onCleared() {
         super.onCleared()
         autoRollJob?.cancel()
         singleRollJob?.cancel()
+        monteCarloJob?.cancel()
     }
 
     class Factory(private val repository: PreferencesRepository) : ViewModelProvider.Factory {

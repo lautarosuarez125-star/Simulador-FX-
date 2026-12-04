@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AddCard
 import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -40,6 +41,7 @@ import com.example.model.DebtInstrumentType
 import com.example.model.DebtQuote
 import com.example.model.ImpactMode
 import com.example.model.MonetaryPolicyMath
+import com.example.model.PolicyLever
 import com.example.model.SimulatorUiState
 import com.example.ui.theme.DebtViolet
 import com.example.ui.theme.DebtVioletContainer
@@ -132,25 +134,43 @@ fun TreasuryDebtSection(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val autoDebtLocked = state.ministerSession.isLeverLocked(PolicyLever.AUTO_CB_DEBT)
+                val ministerAccent = ministerAccentColor(state.ministerSession.profile)
                 Surface(
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(9.dp))
-                        .clickable(onClick = onToggleAutoCentralBankDebt)
+                        .clickable(enabled = !autoDebtLocked, onClick = onToggleAutoCentralBankDebt)
                         .testTag("cb_auto_debt_toggle"),
                     shape = RoundedCornerShape(9.dp),
                     color = if (autoDebt) ExchangeCyanContainer else TerminalSurfaceElevated,
-                    border = BorderStroke(1.dp, if (autoDebt) ExchangeCyan else TerminalBorder)
-                ) {
-                    Text(
-                        text = if (autoDebt) "BCRA Auto: ON" else "BCRA Auto: OFF",
-                        style = MonoSmallStyle.copy(fontSize = 11.sp),
-                        color = if (autoDebt) ExchangeCyan else TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    border = BorderStroke(
+                        1.dp,
+                        if (autoDebtLocked) ministerAccent.copy(alpha = 0.65f) else if (autoDebt) ExchangeCyan else TerminalBorder
                     )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (autoDebtLocked) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Bloqueado por ministro",
+                                tint = ministerAccent,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        Text(
+                            text = if (autoDebt) "BCRA Auto: ON" else "BCRA Auto: OFF",
+                            style = MonoSmallStyle.copy(fontSize = 11.sp),
+                            color = if (autoDebt) ExchangeCyan else TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Surface(

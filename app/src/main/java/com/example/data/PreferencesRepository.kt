@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AmericasCurrencyCatalog
@@ -15,8 +16,12 @@ import com.example.model.CepoLevel
 import com.example.model.CouplingStrength
 import com.example.model.CrawlingPegMode
 import com.example.model.DiceConfig
+import com.example.model.DiceModulesConfig
 import com.example.model.ImpactMode
 import com.example.model.InterestRateMode
+import com.example.model.MinisterPolicyEngine
+import com.example.model.MinisterProfile
+import com.example.model.MinisterTermLength
 import com.example.model.MonetaryPolicyMath
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -57,6 +62,9 @@ class PreferencesRepository(private val context: Context) {
         val SELECTED_SWAP_REGION = stringPreferencesKey("selected_swap_region")
         val SELECTED_SWAP_CURRENCY_ID = stringPreferencesKey("selected_swap_currency_id")
         val AUTO_REGIONAL_SWAP = booleanPreferencesKey("auto_regional_swap")
+        val DICE_MODULES_FLAGS = stringPreferencesKey("dice_modules_flags")
+        val ACTIVE_MINISTER = stringPreferencesKey("active_minister")
+        val MINISTER_TERM_ROUNDS = intPreferencesKey("minister_term_rounds")
     }
 
     val configFlow: Flow<DiceConfig> = context.simulatorDataStore.data.map { prefs ->
@@ -125,8 +133,12 @@ class PreferencesRepository(private val context: Context) {
             ?.let { AmericasCurrencyCatalog.findById(it).id }
             ?: default.selectedSwapCurrencyId
         val autoRegionalSwap = prefs[Keys.AUTO_REGIONAL_SWAP] ?: default.autoRegionalSwap
+        val diceModules = DiceModulesConfig.decodeFlags(prefs[Keys.DICE_MODULES_FLAGS])
+        val activeMinister = MinisterProfile.fromId(prefs[Keys.ACTIVE_MINISTER])
+        val ministerTermRounds = (prefs[Keys.MINISTER_TERM_ROUNDS] ?: default.ministerTermRounds)
+            .coerceIn(MinisterTermLength.SHORT.rounds, 30)
 
-        DiceConfig(
+        val baseConfig = DiceConfig(
             reservesMin = resMin,
             reservesMax = resMax,
             exchangeMin = fxMin,
@@ -154,8 +166,12 @@ class PreferencesRepository(private val context: Context) {
             exchangeBandCeiling = bandCeiling,
             selectedSwapRegion = swapRegion,
             selectedSwapCurrencyId = swapCurrencyId,
-            autoRegionalSwap = autoRegionalSwap
+            autoRegionalSwap = autoRegionalSwap,
+            diceModules = diceModules,
+            activeMinister = activeMinister,
+            ministerTermRounds = ministerTermRounds
         )
+        MinisterPolicyEngine.enforceLockedConfig(baseConfig, activeMinister, initialExchange)
     }
 
     suspend fun saveConfig(config: DiceConfig) {
@@ -188,6 +204,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SELECTED_SWAP_REGION] = config.selectedSwapRegion.name
             prefs[Keys.SELECTED_SWAP_CURRENCY_ID] = config.selectedSwapCurrencyId
             prefs[Keys.AUTO_REGIONAL_SWAP] = config.autoRegionalSwap
+            prefs[Keys.DICE_MODULES_FLAGS] = config.diceModules.encodeFlags()
+            prefs[Keys.ACTIVE_MINISTER] = config.activeMinister.id
+            prefs[Keys.MINISTER_TERM_ROUNDS] = config.ministerTermRounds
         }
     }
 
@@ -260,6 +279,19 @@ class PreferencesRepository(private val context: Context) {
     suspend fun updateCrawlingPegMode(mode: CrawlingPegMode) {
         context.simulatorDataStore.edit { prefs ->
             prefs[Keys.CRAWLING_PEG_MODE] = mode.name
+        }
+    }
+
+    suspend fun updateDiceModules(modules: DiceModulesConfig) {
+        context.simulatorDataStore.edit { prefs ->
+            prefs[Keys.DICE_MODULES_FLAGS] = modules.encodeFlags()
+        }
+    }
+
+    suspend fun updateActiveMinister(profile: MinisterProfile, termRounds: Int) {
+        context.simulatorDataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_MINISTER] = profile.id
+            prefs[Keys.MINISTER_TERM_ROUNDS] = termRounds
         }
     }
 }

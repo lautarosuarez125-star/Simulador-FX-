@@ -58,7 +58,23 @@ class MainActivity : ComponentActivity() {
                     onResetSession = viewModel::resetSession,
                     onOpenConfig = viewModel::openConfigSheet,
                     onCloseConfig = viewModel::closeConfigSheet,
-                    onSaveConfig = viewModel::saveConfig
+                    onSaveConfig = viewModel::saveConfig,
+                    onToggleDiceModule = viewModel::toggleDiceModule,
+                    onApplyDiceModulesPreset = viewModel::applyDiceModulesPreset,
+                    onUseSovereignMulligan = viewModel::useSovereignMulligan,
+                    onMonetizeGoldSdr = viewModel::monetizeGoldSdr,
+                    onStartNewReservesTarget = viewModel::startNewReservesTarget,
+                    onLockFuturesRofex = viewModel::lockFuturesRofexContract,
+                    onRunMonteCarlo = viewModel::runMonteCarloProjection,
+                    onSelectMonteCarloHorizon = viewModel::setMonteCarloHorizon,
+                    onSelectMonteCarloSimCount = viewModel::setMonteCarloSimCount,
+                    onSelectMonteCarloFocus = viewModel::setMonteCarloFocusSeries,
+                    onOpenMinisterSheet = viewModel::openMinisterManagementSheet,
+                    onCloseMinisterSheet = viewModel::closeMinisterManagementSheet,
+                    onAppointMinister = viewModel::appointMinister,
+                    onReelectMinister = viewModel::reelectActiveMinister,
+                    onReleaseMinister = viewModel::releaseMinisterToFree,
+                    onDismissReelectionPrompt = viewModel::dismissReelectionPrompt
                 )
             }
         }

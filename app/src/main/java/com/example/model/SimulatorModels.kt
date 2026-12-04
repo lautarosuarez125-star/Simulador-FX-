@@ -163,16 +163,18 @@ object MonetaryPolicyMath {
         embiBps: Int = BASE_EMBI_BPS,
         customPrincipal: Double? = null,
         customBaseDue: Double? = null,
-        isRollover: Boolean = false
+        isRollover: Boolean = false,
+        progressiveReliefFactor: Double = 1.0
     ): DebtQuote {
         val principal = kotlin.math.round((customPrincipal ?: type.principal) * 100.0) / 100.0
         val baseDue = customBaseDue ?: type.totalDue
         val debtToReservesRatio = (totalActiveDebt / currentReserves.coerceAtLeast(10.0)).coerceAtLeast(0.0)
-        val progressiveSurcharge = if (isRollover) {
+        val rawProgressiveSurcharge = if (isRollover) {
             ((activeDebtCount * 0.03) + (debtToReservesRatio * 0.08)).coerceAtMost(0.25)
         } else {
             ((activeDebtCount * 0.05) + (debtToReservesRatio * 0.12)).coerceAtMost(MAX_PROGRESSIVE_SURCHARGE)
         }
+        val progressiveSurcharge = rawProgressiveSurcharge * progressiveReliefFactor.coerceIn(0.5, 1.5)
         val rateSurcharge = rateDebtSurcharge(interestRatePct)
         val embiSurcharge = embiDebtSurcharge(embiBps)
         val multiplier = (1.0 + rateSurcharge + progressiveSurcharge + embiSurcharge).coerceAtLeast(0.92)
@@ -357,7 +359,10 @@ data class DiceConfig(
     val adhesionMaxPct: Int = 100,
     val selectedSwapRegion: AmericasRegionFilter = AmericasRegionFilter.ALL,
     val selectedSwapCurrencyId: String = "us_usd",
-    val autoRegionalSwap: Boolean = false
+    val autoRegionalSwap: Boolean = false,
+    val diceModules: DiceModulesConfig = DiceModulesConfig.AllOff,
+    val activeMinister: MinisterProfile = MinisterProfile.NONE,
+    val ministerTermRounds: Int = MinisterTermLength.STANDARD.rounds
 )
 
 data class ChartPoint(
@@ -409,6 +414,8 @@ data class RollRecord(
     val autoSwapTriggerTag: String? = null,
     val swapActivatedAmount: Double = 0.0,
     val swapUnwindCostUsd: Double = 0.0,
+    val moduleBadges: List<String> = emptyList(),
+    val ministerTag: String? = null,
     val timestampText: String
 )
 
@@ -510,7 +517,13 @@ data class SimulatorUiState(
     val isAutoRolling: Boolean = false,
     val chartMode: ChartSeriesMode = ChartSeriesMode.BOTH,
     val chartPoints: List<ChartPoint> = listOf(ChartPoint(0, 100.0, 20.0, 20.0)),
+    val analyticsChartPoints: List<AnalyticsChartPoint> = listOf(
+        AnalyticsMath.createInitialPoint(DiceConfig(), DiceModulesMemoryState())
+    ),
     val rollHistory: List<RollRecord> = emptyList(),
     val stats: SessionStats = SessionStats(),
-    val isConfigSheetOpen: Boolean = false
+    val isConfigSheetOpen: Boolean = false,
+    val diceModulesMemory: DiceModulesMemoryState = DiceModulesMemoryState(),
+    val monteCarlo: MonteCarloUiState = MonteCarloUiState(),
+    val ministerSession: MinisterSessionState = MinisterSessionState()
 )

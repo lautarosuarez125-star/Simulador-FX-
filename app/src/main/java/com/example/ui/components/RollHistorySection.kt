@@ -350,6 +350,19 @@ fun RollHistoryItemRow(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                if (record.ministerTag != null) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = ExchangeCyanContainer
+                    ) {
+                        Text(
+                            text = record.ministerTag,
+                            style = MonoSmallStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = ExchangeCyan,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                }
                 if (record.eventLabel != null) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -596,6 +609,46 @@ fun RollHistoryItemRow(
                             text = pegTagText,
                             style = MonoSmallStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                             color = pegChipColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                record.moduleBadges.forEach { badge ->
+                    val isNegativeEvent = badge.contains("SNOWBALL") ||
+                        badge.contains("CISNE -") ||
+                        badge.contains("DESARME") ||
+                        badge.contains("Fuga") ||
+                        badge.contains("FALLO") ||
+                        badge.contains("PRE-EVENTO") ||
+                        badge.contains("MULLIGAN")
+                    val isFxModule = badge.contains("REVERSIÓN") ||
+                        badge.contains("REM") ||
+                        badge.contains("CARRY") ||
+                        badge.contains("CCL") ||
+                        badge.contains("PASS-THRU") ||
+                        badge.contains("RUEDA") ||
+                        badge.contains("PROFUNDA") ||
+                        badge.contains("ROFEX") ||
+                        badge.contains("DXY") ||
+                        badge.contains("RESORTE")
+                    val chipColor = when {
+                        isNegativeEvent -> LossCrimson
+                        isFxModule -> ExchangeCyan
+                        else -> ReservesGold
+                    }
+                    val chipBg = when {
+                        isNegativeEvent -> LossCrimsonContainer
+                        isFxModule -> ExchangeCyanContainer
+                        else -> ReservesGoldContainer
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = chipBg
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MonoSmallStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = chipColor,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }

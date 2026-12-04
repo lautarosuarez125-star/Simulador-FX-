@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
@@ -60,6 +61,7 @@ import com.example.R
 import com.example.model.AutoSpeed
 import com.example.model.CrawlingPegMode
 import com.example.model.ImpactMode
+import com.example.model.PolicyLever
 import com.example.model.SimulatorUiState
 import com.example.ui.theme.DebtViolet
 import com.example.ui.theme.DebtVioletContainer
@@ -416,22 +418,40 @@ fun DiceDeckSection(
                     }
 
                     val autoCb = state.config.autoCentralBankIntervention
+                    val autoCbLocked = state.ministerSession.isLeverLocked(PolicyLever.AUTO_CB_INTERVENTION)
+                    val ministerAccent = ministerAccentColor(state.ministerSession.profile)
                     Surface(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onToggleAutoCentralBank)
+                            .clickable(enabled = !autoCbLocked, onClick = onToggleAutoCentralBank)
                             .testTag("cb_auto_toggle"),
                         shape = RoundedCornerShape(8.dp),
                         color = if (autoCb) ExchangeCyanContainer else TerminalSurfaceElevated,
-                        border = BorderStroke(1.dp, if (autoCb) ExchangeCyan else TerminalBorder)
-                    ) {
-                        Text(
-                            text = if (autoCb) "BCRA Auto: ON" else "BCRA Auto: OFF",
-                            style = MonoSmallStyle.copy(fontSize = 11.sp),
-                            color = if (autoCb) ExchangeCyan else TextMuted,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        border = BorderStroke(
+                            1.dp,
+                            if (autoCbLocked) ministerAccent.copy(alpha = 0.65f) else if (autoCb) ExchangeCyan else TerminalBorder
                         )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (autoCbLocked) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "Bloqueado por ministro",
+                                    tint = ministerAccent,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                            Text(
+                                text = if (autoCb) "BCRA Auto: ON" else "BCRA Auto: OFF",
+                                style = MonoSmallStyle.copy(fontSize = 11.sp),
+                                color = if (autoCb) ExchangeCyan else TextMuted
+                            )
+                        }
                     }
                 }
 

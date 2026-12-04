@@ -48,21 +48,32 @@ import com.example.model.ChartSeriesMode
 import com.example.model.CrawlingPegMode
 import com.example.model.DebtInstrumentType
 import com.example.model.DiceConfig
+import com.example.model.DiceModuleId
+import com.example.model.DiceModulesConfig
 import com.example.model.InterestRateMode
+import com.example.model.MinisterProfile
+import com.example.model.MonteCarloFocusSeries
+import com.example.model.MonteCarloHorizon
+import com.example.model.MonteCarloSimCount
 import com.example.model.SimulatorUiState
 import com.example.ui.components.ConfigBottomSheet
 import com.example.ui.components.CurrencyPickerSheet
 import com.example.ui.components.CurrencySwapSection
 import com.example.ui.components.DebtChartPanel
 import com.example.ui.components.DiceDeckSection
+import com.example.ui.components.DiceLabSection
 import com.example.ui.components.KpiHeaderSection
 import com.example.ui.components.LiveChartPanel
+import com.example.ui.components.MinisterHeaderChip
+import com.example.ui.components.MinisterManagementSheet
+import com.example.ui.components.MinisterReelectionSheet
 import com.example.ui.components.MonetaryPolicySection
 import com.example.ui.components.RollHistoryEmptyCard
 import com.example.ui.components.RollHistoryHeaderCard
 import com.example.ui.components.RollHistoryItemRow
 import com.example.ui.components.SwapChartPanel
 import com.example.ui.components.TreasuryDebtSection
+import com.example.ui.components.analytics.AnalyticsHubPanel
 import com.example.ui.theme.GainEmerald
 import com.example.ui.theme.TerminalBorder
 import com.example.ui.theme.TerminalObsidian
@@ -100,7 +111,23 @@ fun SimulatorScreen(
     onResetSession: () -> Unit,
     onOpenConfig: () -> Unit,
     onCloseConfig: () -> Unit,
-    onSaveConfig: (DiceConfig, Boolean) -> Unit
+    onSaveConfig: (DiceConfig, Boolean) -> Unit,
+    onToggleDiceModule: (DiceModuleId) -> Unit,
+    onApplyDiceModulesPreset: (DiceModulesConfig) -> Unit,
+    onUseSovereignMulligan: () -> Unit,
+    onMonetizeGoldSdr: () -> Unit,
+    onStartNewReservesTarget: () -> Unit,
+    onLockFuturesRofex: () -> Unit,
+    onRunMonteCarlo: () -> Unit,
+    onSelectMonteCarloHorizon: (MonteCarloHorizon) -> Unit,
+    onSelectMonteCarloSimCount: (MonteCarloSimCount) -> Unit,
+    onSelectMonteCarloFocus: (MonteCarloFocusSeries) -> Unit,
+    onOpenMinisterSheet: () -> Unit,
+    onCloseMinisterSheet: () -> Unit,
+    onAppointMinister: (MinisterProfile, Int) -> Unit,
+    onReelectMinister: (Int) -> Unit,
+    onReleaseMinister: () -> Unit,
+    onDismissReelectionPrompt: () -> Unit
 ) {
     Scaffold(
         containerColor = TerminalObsidian,
@@ -133,10 +160,21 @@ fun SimulatorScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        MinisterHeaderChip(
+                            state = state,
+                            onClick = onOpenMinisterSheet
+                        )
                         KpiHeaderSection(state = state)
                         LiveChartPanel(
                             state = state,
                             onChartModeChange = onChartModeChange
+                        )
+                        AnalyticsHubPanel(
+                            state = state,
+                            onRunMonteCarlo = onRunMonteCarlo,
+                            onSelectMonteCarloHorizon = onSelectMonteCarloHorizon,
+                            onSelectMonteCarloSimCount = onSelectMonteCarloSimCount,
+                            onSelectMonteCarloFocus = onSelectMonteCarloFocus
                         )
                         DiceDeckSection(
                             state = state,
@@ -146,6 +184,15 @@ fun SimulatorScreen(
                             onToggleAutoCentralBank = onToggleAutoCentralBank,
                             onToggleAuto = onToggleAuto,
                             onSelectSpeed = onSelectSpeed
+                        )
+                        DiceLabSection(
+                            state = state,
+                            onToggleModule = onToggleDiceModule,
+                            onApplyPreset = onApplyDiceModulesPreset,
+                            onUseMulligan = onUseSovereignMulligan,
+                            onMonetizeGold = onMonetizeGoldSdr,
+                            onStartTarget = onStartNewReservesTarget,
+                            onLockFutures = onLockFuturesRofex
                         )
                         MonetaryPolicySection(
                             state = state,
@@ -214,6 +261,12 @@ fun SimulatorScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        item(key = "minister_chip") {
+                            MinisterHeaderChip(
+                                state = state,
+                                onClick = onOpenMinisterSheet
+                            )
+                        }
                         item(key = "kpi_header") {
                             KpiHeaderSection(state = state)
                         }
@@ -221,6 +274,15 @@ fun SimulatorScreen(
                             LiveChartPanel(
                                 state = state,
                                 onChartModeChange = onChartModeChange
+                            )
+                        }
+                        item(key = "analytics_hub") {
+                            AnalyticsHubPanel(
+                                state = state,
+                                onRunMonteCarlo = onRunMonteCarlo,
+                                onSelectMonteCarloHorizon = onSelectMonteCarloHorizon,
+                                onSelectMonteCarloSimCount = onSelectMonteCarloSimCount,
+                                onSelectMonteCarloFocus = onSelectMonteCarloFocus
                             )
                         }
                         item(key = "dice_deck") {
@@ -232,6 +294,17 @@ fun SimulatorScreen(
                                 onToggleAutoCentralBank = onToggleAutoCentralBank,
                                 onToggleAuto = onToggleAuto,
                                 onSelectSpeed = onSelectSpeed
+                            )
+                        }
+                        item(key = "dice_lab") {
+                            DiceLabSection(
+                                state = state,
+                                onToggleModule = onToggleDiceModule,
+                                onApplyPreset = onApplyDiceModulesPreset,
+                                onUseMulligan = onUseSovereignMulligan,
+                                onMonetizeGold = onMonetizeGoldSdr,
+                                onStartTarget = onStartNewReservesTarget,
+                                onLockFutures = onLockFuturesRofex
                             )
                         }
                         item(key = "monetary_policy") {
@@ -292,6 +365,7 @@ fun SimulatorScreen(
     if (state.isConfigSheetOpen) {
         ConfigBottomSheet(
             currentConfig = state.config,
+            ministerSession = state.ministerSession,
             onDismiss = onCloseConfig,
             onSave = onSaveConfig
         )
@@ -302,6 +376,25 @@ fun SimulatorScreen(
             selectedCurrencyId = state.selectedSwapCurrency.id,
             onSelectCurrency = onSelectSwapCurrency,
             onDismiss = onCloseCurrencyPicker
+        )
+    }
+
+    if (state.ministerSession.isManagementSheetOpen) {
+        MinisterManagementSheet(
+            state = state,
+            onAppointMinister = onAppointMinister,
+            onReleaseToFree = onReleaseMinister,
+            onDismiss = onCloseMinisterSheet
+        )
+    }
+
+    if (state.ministerSession.isReelectionPromptOpen && state.ministerSession.isActive) {
+        MinisterReelectionSheet(
+            state = state,
+            onReelect = onReelectMinister,
+            onSwitchMinister = onOpenMinisterSheet,
+            onReleaseToFree = onReleaseMinister,
+            onDismiss = onDismissReelectionPrompt
         )
     }
 }

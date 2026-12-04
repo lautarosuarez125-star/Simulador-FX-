@@ -54,6 +54,7 @@ import com.example.model.CrawlingPegMode
 import com.example.model.ImpactMode
 import com.example.model.InterestRateMode
 import com.example.model.MonetaryPolicyMath
+import com.example.model.PolicyLever
 import com.example.model.SimulatorUiState
 import com.example.ui.theme.DebtViolet
 import com.example.ui.theme.ExchangeCyan
@@ -97,6 +98,13 @@ fun MonetaryPolicySection(
     }
     val cepo = state.config.cepoLevel
     val bandOn = state.config.exchangeBandEnabled
+    val session = state.ministerSession
+    val ministerAccent = ministerAccentColor(session.profile)
+    val bandLocked = session.isLeverLocked(PolicyLever.EXCHANGE_BAND_TOGGLE)
+    val rateModeLocked = session.isLeverLocked(PolicyLever.INTEREST_RATE_MODE)
+    val rateValueLocked = rateModeLocked || session.isLeverLocked(PolicyLever.INTEREST_RATE_VALUE)
+    val pegLocked = session.isLeverLocked(PolicyLever.CRAWLING_PEG)
+    val cepoLocked = session.isLeverLocked(PolicyLever.CEPO)
     val focusManager = LocalFocusManager.current
 
     var manualRateInput by remember(state.config.interestRatePct) {
@@ -157,22 +165,35 @@ fun MonetaryPolicySection(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onToggleExchangeBand)
+                        .clickable(enabled = !bandLocked, onClick = onToggleExchangeBand)
                         .testTag("exchange_band_toggle"),
                     shape = RoundedCornerShape(8.dp),
                     color = if (bandOn) GainEmeraldContainer else TerminalSurfaceElevated,
-                    border = BorderStroke(1.dp, if (bandOn) GainEmerald else TerminalBorder)
+                    border = BorderStroke(1.dp, if (bandLocked) ministerAccent.copy(alpha = 0.65f) else if (bandOn) GainEmerald else TerminalBorder)
                 ) {
-                    Text(
-                        text = if (bandOn) {
-                            "Bandas ${NumberFormatters.formatEditableDecimal(state.config.exchangeBandFloor)}–${NumberFormatters.formatEditableDecimal(state.config.exchangeBandCeiling)}"
-                        } else {
-                            "Bandas: OFF"
-                        },
-                        style = MonoSmallStyle.copy(fontSize = 11.sp),
-                        color = if (bandOn) GainEmerald else TextMuted,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (bandLocked) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Banda bloqueada",
+                                tint = ministerAccent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                        Text(
+                            text = if (bandOn) {
+                                "Bandas ${NumberFormatters.formatEditableDecimal(state.config.exchangeBandFloor)}–${NumberFormatters.formatEditableDecimal(state.config.exchangeBandCeiling)}"
+                            } else {
+                                "Bandas: OFF"
+                            },
+                            style = MonoSmallStyle.copy(fontSize = 11.sp),
+                            color = if (bandOn) GainEmerald else TextMuted
+                        )
+                    }
                 }
             }
 
@@ -201,6 +222,12 @@ fun MonetaryPolicySection(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (rateModeLocked) {
+                            MinisterLockBadge(
+                                ministerShortName = session.profile.shortName,
+                                accentColor = ministerAccent
+                            )
+                        }
                     }
 
                     Surface(
@@ -251,7 +278,7 @@ fun MonetaryPolicySection(
                                 .weight(1f)
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(9.dp))
-                                .clickable { onSelectInterestRateMode(mode) }
+                                .clickable(enabled = !rateModeLocked) { onSelectInterestRateMode(mode) }
                                 .testTag("rate_mode_${mode.name.lowercase()}"),
                             shape = RoundedCornerShape(9.dp),
                             color = if (selected) ExchangeCyanContainer else TerminalSurfaceElevated,
@@ -291,6 +318,7 @@ fun MonetaryPolicySection(
                             Column(modifier = Modifier.weight(1f)) {
                                 Slider(
                                     value = state.config.interestRatePct.toFloat(),
+                                    enabled = !rateValueLocked,
                                     onValueChange = { rawFloat ->
                                         val rounded = MonetaryPolicyMath.clampInterestRate(rawFloat.toDouble())
                                         manualRateInput = NumberFormatters.formatEditableOneDecimal(rounded)
@@ -333,6 +361,7 @@ fun MonetaryPolicySection(
 
                             OutlinedTextField(
                                 value = manualRateInput,
+                                enabled = !rateValueLocked,
                                 onValueChange = { nextText ->
                                     manualRateInput = nextText
                                     val parsed = NumberFormatters.parseDecimalInput(nextText)
@@ -499,6 +528,12 @@ fun MonetaryPolicySection(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (pegLocked) {
+                            MinisterLockBadge(
+                                ministerShortName = session.profile.shortName,
+                                accentColor = ministerAccent
+                            )
+                        }
                     }
 
                     val badgeText = when (pegMode) {
@@ -533,7 +568,7 @@ fun MonetaryPolicySection(
                                 .weight(1f)
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(9.dp))
-                                .clickable { onSelectCrawlingPegMode(mode) }
+                                .clickable(enabled = !pegLocked) { onSelectCrawlingPegMode(mode) }
                                 .testTag("peg_mode_${mode.name.lowercase()}"),
                             shape = RoundedCornerShape(9.dp),
                             color = if (selected) ExchangeCyanContainer else TerminalSurfaceElevated,
@@ -598,6 +633,12 @@ fun MonetaryPolicySection(
                             style = MaterialTheme.typography.titleSmall,
                             color = TextSecondary
                         )
+                        if (cepoLocked) {
+                            MinisterLockBadge(
+                                ministerShortName = session.profile.shortName,
+                                accentColor = ministerAccent
+                            )
+                        }
                     }
                     Text(
                         text = if (cepo == CepoLevel.OFF) {
@@ -623,7 +664,7 @@ fun MonetaryPolicySection(
                                 .weight(1f)
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(9.dp))
-                                .clickable { onSelectCepoLevel(level) }
+                                .clickable(enabled = !cepoLocked) { onSelectCepoLevel(level) }
                                 .testTag("cepo_chip_${level.name.lowercase()}"),
                             shape = RoundedCornerShape(9.dp),
                             color = if (selected) bg else TerminalSurfaceElevated,

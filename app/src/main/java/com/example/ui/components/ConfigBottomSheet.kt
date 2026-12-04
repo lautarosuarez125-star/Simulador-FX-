@@ -48,7 +48,9 @@ import com.example.model.CrawlingPegMode
 import com.example.model.DiceConfig
 import com.example.model.DicePresets
 import com.example.model.ImpactMode
+import com.example.model.MinisterSessionState
 import com.example.model.MonetaryPolicyMath
+import com.example.model.PolicyLever
 import com.example.ui.theme.ExchangeCyan
 import com.example.ui.theme.GainEmerald
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -70,10 +72,14 @@ import com.example.util.NumberFormatters
 @Composable
 fun ConfigBottomSheet(
     currentConfig: DiceConfig,
+    ministerSession: MinisterSessionState = MinisterSessionState(),
     onDismiss: () -> Unit,
     onSave: (DiceConfig, Boolean) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val pegLocked = ministerSession.isLeverLocked(PolicyLever.CRAWLING_PEG)
+    val bandBoundsLocked = ministerSession.isLeverLocked(PolicyLever.EXCHANGE_BAND_BOUNDS)
+    val ministerAccent = ministerAccentColor(ministerSession.profile)
 
     var resMinInput by remember(currentConfig) {
         mutableStateOf(NumberFormatters.formatEditableDecimal(currentConfig.reservesMin))
@@ -234,6 +240,21 @@ fun ConfigBottomSheet(
                 color = TextPrimary
             )
 
+            if (ministerSession.isActive) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ministerContainerColor(ministerSession.profile),
+                    border = BorderStroke(1.dp, ministerAccent.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = "Mandato activo: ${ministerSession.profile.displayName}. Las palancas de su doctrina (${ministerSession.profile.lockSummary}) permanecen bloqueadas.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ministerAccent,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             // Presets
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -378,11 +399,22 @@ fun ConfigBottomSheet(
 
             // Critical Threshold (Swap) + Crawling Peg
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Política Monetaria: Alerta Swap y Crawling Peg",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = ReservesGold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Política Monetaria: Alerta Swap y Crawling Peg",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ReservesGold
+                    )
+                    if (pegLocked) {
+                        MinisterLockBadge(
+                            ministerShortName = ministerSession.profile.shortName,
+                            accentColor = ministerAccent
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -394,7 +426,7 @@ fun ConfigBottomSheet(
                                 .weight(1f)
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { selectedCrawlingPegMode = mode }
+                                .clickable(enabled = !pegLocked) { selectedCrawlingPegMode = mode }
                                 .testTag("config_peg_mode_${mode.name.lowercase()}"),
                             shape = RoundedCornerShape(10.dp),
                             color = if (selected) TerminalSurfaceHighlight else TerminalSurfaceElevated,
@@ -430,6 +462,7 @@ fun ConfigBottomSheet(
                             value = crawlingPegInput,
                             onValueChange = { crawlingPegInput = it },
                             accentColor = ExchangeCyan,
+                            enabled = !pegLocked,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -443,7 +476,7 @@ fun ConfigBottomSheet(
                                     .weight(1f)
                                     .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
+                                    .clickable(enabled = !pegLocked) {
                                         crawlingPegInput = NumberFormatters.formatEditableDecimal(pegOption)
                                     },
                                 shape = RoundedCornerShape(8.dp),
@@ -457,7 +490,7 @@ fun ConfigBottomSheet(
                                     Text(
                                         text = if (pegOption == 0.0) "Peg 0" else "Peg ${NumberFormatters.formatDieFace(pegOption)}",
                                         style = MonoSmallStyle,
-                                        color = TextSecondary
+                                        color = if (pegLocked) TextMuted else TextSecondary
                                     )
                                 }
                             }
@@ -526,11 +559,22 @@ fun ConfigBottomSheet(
 
             // Exchange Bands (Floor & Ceiling)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Bandas Cambiarias (Piso y Techo $/USD)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = ExchangeCyan
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Bandas Cambiarias (Piso y Techo $/USD)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ExchangeCyan
+                    )
+                    if (bandBoundsLocked) {
+                        MinisterLockBadge(
+                            ministerShortName = ministerSession.profile.shortName,
+                            accentColor = ministerAccent
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -540,6 +584,7 @@ fun ConfigBottomSheet(
                         value = bandFloorInput,
                         onValueChange = { bandFloorInput = it },
                         accentColor = GainEmerald,
+                        enabled = !bandBoundsLocked,
                         modifier = Modifier.weight(1f)
                     )
                     DecimalField(
@@ -547,6 +592,7 @@ fun ConfigBottomSheet(
                         value = bandCeilingInput,
                         onValueChange = { bandCeilingInput = it },
                         accentColor = LossCrimson,
+                        enabled = !bandBoundsLocked,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -742,10 +788,12 @@ private fun DecimalField(
     onValueChange: (String) -> Unit,
     accentColor: Color,
     isError: Boolean = false,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     OutlinedTextField(
         value = value,
+        enabled = enabled,
         onValueChange = onValueChange,
         label = { Text(label, maxLines = 1) },
         singleLine = true,
